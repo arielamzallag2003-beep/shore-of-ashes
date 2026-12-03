@@ -1,0 +1,245 @@
+#pragma kernel KClear
+#pragma kernel KPaint
+#pragma kernel KSimulate
+#pragma kernel KPressureJacobi
+#pragma kernel KClearChunkActivity
+#pragma kernel KMarkChunks
+#pragma kernel KCompactChunks
+#pragma kernel KCensus
+#pragma kernel KResetStats
+
+#include "CellCommon.hlsl"
+#include "Hash.hlsl"
+#include "MaterialRules.hlsl"
+
+RWStructuredBuffer<uint>     _Cells;
+RWStructuredBuffer<uint>     _ChunkWake;
+RWStructuredBuffer<uint>     _ChunkActivity;
+AppendStructuredBuffer<uint> _ActiveChunks;
+StructuredBuffer<uint>       _ActiveChunksRO;
+RWStructuredBuffer<uint>     _Stats;
+
+StructuredBuffer<float>      _PressureIn;
+RWStructuredBuffer<float>    _PressureOut;
+float                        _PressureStrength;
+
+int2   _PhaseOffset;
+uint   _Frame;
+uint   _Seed;
+float2 _Gravity;
+float  _Wind;
+uint   _WakeFrames;
+uint   _ClearMaterial;
+
+float2 _BrushCenter;
+int2   _BrushOrigin;
+float  _BrushRadius;
+uint   _BrushMaterial;
+float  _BrushDensity;
+
+uint TotalChunks() { return uint(_ChunkCounts.x * _ChunkCounts.y); }
+
+[numthreads(8, 8, 1)]
+void KClear(uint3 id : SV_DispatchThreadID)
+{
+    int2 p = int2(id.xy);
+    if (!InGrid(p)) return;
+
+    bool border = p.x == 0 || p.y == 0 || p.x == _GridSize.x - 1 || p.y == _GridSize.y - 1;
+
+    uint mat       = border ? MAT_WALL : _ClearMaterial;
+    uint variation = Hash2(p, 777u) & 0xFFu;
+    uint temp      = uint(_MaterialTable[mat].heatEmit * 255.0);
+
+    _Cells[CellIndex(p)] = PackCell(mat, temp, variation, 0u);
+
+    if ((p.x % CHUNK_SIZE) == 0 && (p.y % CHUNK_SIZE) == 0)
+        _ChunkWake[ChunkIndexOf(p / CHUNK_SIZE)] = _WakeFrames;
+}
+
+[numthreads(8, 8, 1)]
+void KPaint(uint3 id : SV_DispatchThreadID)
+{
+    int2 p = _BrushOrigin + int2(id.xy);
+    if (!InGrid(p)) return;
+
+    if (p.x == 0 || p.y == 0 || p.x == _GridSize.x - 1 || p.y == _GridSize.y - 1) return;
+
+    float2 d = float2(p) + 0.5 - _BrushCenter;
+    if (dot(d, d) > _BrushRadius * _BrushRadius) return;
+
+    if (_BrushDensity < 1.0 && Rand(p, _Seed + _Frame * 7919u) > _BrushDensity) return;
+
+    uint variation = Hash2(p, 12345u) & 0xFFu;
+    uint temp      = uint(_MaterialTable[_BrushMaterial].heatEmit * 255.0);
+
+    _Cells[CellIndex(p)] = PackCell(_BrushMaterial, temp, variation, 0u);
+    _ChunkWake[ChunkIndexOf(p / CHUNK_SIZE)] = _WakeFrames;
+}
+
+void RelaxCell(int2 p)
+{
+    if (!InGrid(p)) return;
+
+    uint idx = CellIndex(p);
+    uint c   = _Cells[idx];
+    if (!IsLiquid(c)) { _PressureOut[idx] = 0.0; return; }
+
+    int2 up   = -FallDir(_Gravity);
+    int2 side = int2(up.y, -up.x);
+
+    float above = 0.0;
+    int2 pu = p + up;
+    if (InGrid(pu) && IsLiquid(_Cells[CellIndex(pu)]))
+        above = _PressureIn[CellIndex(pu)] + 1.0;
+
+    float sum = 0.0;
+    float w   = 0.0;
+    [unroll]
+    for (int k = 0; k < 2; ++k)
+    {
+        int2 pn = p + side * (k == 0 ? -1 : 1);
+        if (!InGrid(pn)) continue;
+        if (!IsLiquid(_Cells[CellIndex(pn)])) continue;
+        sum += _PressureIn[CellIndex(pn)];
+        w   += 1.0;
+    }
+
+    float lateral = (w > 0.0) ? sum / w : above;
+    _PressureOut[idx] = lerp(above, lateral, 0.5);
+}
+
+[numthreads(BLOCKS_PER_CHUNK_EDGE, BLOCKS_PER_CHUNK_EDGE, 1)]
+void KPressureJacobi(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    int2 origin = ChunkCoordOf(_ActiveChunksRO[groupId.x]) * CHUNK_SIZE + int2(gtid.xy) * 2;
+    RelaxCell(origin + int2(0, 0));
+    RelaxCell(origin + int2(1, 0));
+    RelaxCell(origin + int2(0, 1));
+    RelaxCell(origin + int2(1, 1));
+}
+
+[numthreads(BLOCKS_PER_CHUNK_EDGE, BLOCKS_PER_CHUNK_EDGE, 1)]
+void KSimulate(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    uint chunkIndex  = _ActiveChunksRO[groupId.x];
+    int2 chunkCoord  = ChunkCoordOf(chunkIndex);
+    int2 blockOrigin = chunkCoord * CHUNK_SIZE + _PhaseOffset + int2(gtid.xy) * 2;
+
+    int2 pos[4];
+    pos[0] = blockOrigin + int2(0, 0);
+    pos[1] = blockOrigin + int2(1, 0);
+    pos[2] = blockOrigin + int2(0, 1);
+    pos[3] = blockOrigin + int2(1, 1);
+
+    uint  grid[4];
+    uint  before[4];
+    bool  inside[4];
+    float press[4];
+
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        inside[i] = InGrid(pos[i]);
+        grid[i]   = inside[i] ? _Cells[CellIndex(pos[i])] : OUT_OF_BOUNDS_CELL;
+        before[i] = grid[i];
+        press[i]  = inside[i] ? _PressureIn[CellIndex(pos[i])] : 0.0;
+    }
+
+    uint4 perm = kGravityPermute[GravityQuadrant(_Gravity)];
+    uint local[4];
+    local[0] = grid[perm.x];
+    local[1] = grid[perm.y];
+    local[2] = grid[perm.z];
+    local[3] = grid[perm.w];
+
+    float pLeft  = press[perm.x] + press[perm.z];
+    float pRight = press[perm.y] + press[perm.w];
+    float pressureBias = clamp((pLeft - pRight) * 0.5 * _PressureStrength, -1.0, 1.0);
+
+    uint salt = _Seed + _Frame * 2654435761u;
+    MoveBlock (local, blockOrigin, salt, _Wind, pressureBias);
+    ReactBlock(local, blockOrigin, salt + 7919u);
+
+    grid[perm.x] = local[0];
+    grid[perm.y] = local[1];
+    grid[perm.z] = local[2];
+    grid[perm.w] = local[3];
+
+    bool changed = false;
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        if (inside[k] && grid[k] != before[k])
+        {
+            _Cells[CellIndex(pos[k])] = grid[k];
+            changed = true;
+        }
+    }
+
+    if (changed) _ChunkActivity[chunkIndex] = 1u;
+}
+
+[numthreads(64, 1, 1)]
+void KClearChunkActivity(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < TotalChunks()) _ChunkActivity[id.x] = 0u;
+}
+
+[numthreads(64, 1, 1)]
+void KMarkChunks(uint3 id : SV_DispatchThreadID)
+{
+    uint idx = id.x;
+    if (idx >= TotalChunks()) return;
+
+    int2 c = ChunkCoordOf(idx);
+    uint active = 0u;
+
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            int2 n = c + int2(dx, dy);
+            if (n.x < 0 || n.y < 0 || n.x >= _ChunkCounts.x || n.y >= _ChunkCounts.y) continue;
+            active |= _ChunkActivity[ChunkIndexOf(n)];
+        }
+    }
+
+    uint wake = _ChunkWake[idx];
+    _ChunkWake[idx] = (active != 0u) ? _WakeFrames : (wake > 0u ? wake - 1u : 0u);
+}
+
+[numthreads(64, 1, 1)]
+void KCompactChunks(uint3 id : SV_DispatchThreadID)
+{
+    uint idx = id.x;
+    if (idx >= TotalChunks()) return;
+    if (_ChunkWake[idx] > 0u) _ActiveChunks.Append(idx);
+}
+
+groupshared uint gCounts[MAT_COUNT];
+
+[numthreads(8, 8, 1)]
+void KCensus(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    if (gi < MAT_COUNT) gCounts[gi] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    int2 p = int2(id.xy);
+    if (InGrid(p))
+    {
+        uint mat = CellMat(_Cells[CellIndex(p)]);
+        InterlockedAdd(gCounts[mat], 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gi < MAT_COUNT) InterlockedAdd(_Stats[gi], gCounts[gi]);
+}
+
+[numthreads(MAT_COUNT, 1, 1)]
+void KResetStats(uint3 id : SV_DispatchThreadID)
+{
+    _Stats[id.x] = 0u;
+}

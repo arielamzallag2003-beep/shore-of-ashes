@@ -1,0 +1,86 @@
+#pragma kernel KRenderChunks
+#pragma kernel KRenderFull
+#pragma kernel KDebugChunkOverlay
+
+#include "../Simulation/CellCommon.hlsl"
+#include "../Simulation/Hash.hlsl"
+
+StructuredBuffer<uint> _Cells;
+StructuredBuffer<uint> _ActiveChunksRO;
+StructuredBuffer<uint> _ChunkWake;
+
+RWTexture2D<float4> _ColorTarget;
+
+float _SimTime;
+
+float3 BackgroundAt(int2 p)
+{
+    float h = saturate(float(p.y) / max(1.0, float(_GridSize.y)));
+    float3 low  = float3(0.010, 0.009, 0.012);
+    float3 high = float3(0.020, 0.022, 0.032);
+    return lerp(low, high, h * h);
+}
+
+float4 ShadeCell(uint c, int2 p)
+{
+    uint mat = CellMat(c);
+    if (mat == MAT_EMPTY) return float4(BackgroundAt(p), 0.0);
+
+    MaterialProps mp = _MaterialTable[mat];
+
+    float  v   = float(CellVar(c)) / 255.0;
+    float3 col = lerp(mp.colorA.rgb, mp.colorB.rgb, v);
+
+    if ((CellFlags(c) & CELLFLAG_WET) != 0u)
+        col = lerp(col, col * 0.45 + float3(0.000, 0.018, 0.028), 0.85);
+
+    float t = float(CellTemp(c)) / 255.0;
+    col *= 1.0 + mp.emission * (0.35 + 0.65 * t);
+
+    if (mp.emission <= 0.0)
+        col += float3(0.90, 0.25, 0.05) * saturate(t - 0.35) * 1.4;
+
+    return float4(col, t);
+}
+
+void ShadeInto(int2 p)
+{
+    if (!InGrid(p)) return;
+    _ColorTarget[uint2(p)] = ShadeCell(_Cells[CellIndex(p)], p);
+}
+
+[numthreads(BLOCKS_PER_CHUNK_EDGE, BLOCKS_PER_CHUNK_EDGE, 1)]
+void KRenderChunks(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    uint chunkIndex = _ActiveChunksRO[groupId.x];
+    int2 origin     = ChunkCoordOf(chunkIndex) * CHUNK_SIZE + int2(gtid.xy) * 2;
+
+    ShadeInto(origin + int2(0, 0));
+    ShadeInto(origin + int2(1, 0));
+    ShadeInto(origin + int2(0, 1));
+    ShadeInto(origin + int2(1, 1));
+}
+
+[numthreads(8, 8, 1)]
+void KRenderFull(uint3 id : SV_DispatchThreadID)
+{
+    ShadeInto(int2(id.xy));
+}
+
+[numthreads(8, 8, 1)]
+void KDebugChunkOverlay(uint3 id : SV_DispatchThreadID)
+{
+    int2 p = int2(id.xy);
+    if (!InGrid(p)) return;
+
+    int2 chunk = p / CHUNK_SIZE;
+    if (_ChunkWake[ChunkIndexOf(chunk)] == 0u) return;
+
+    int2 inChunk = p - chunk * CHUNK_SIZE;
+    bool edge = inChunk.x == 0 || inChunk.y == 0
+             || inChunk.x == CHUNK_SIZE - 1 || inChunk.y == CHUNK_SIZE - 1;
+    if (!edge) return;
+
+    float4 c = _ColorTarget[uint2(p)];
+    _ColorTarget[uint2(p)] = float4(lerp(c.rgb, float3(0.10, 0.85, 0.55), 0.55), c.a);
+}

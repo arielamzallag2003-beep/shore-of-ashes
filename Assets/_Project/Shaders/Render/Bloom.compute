@@ -1,0 +1,119 @@
+#pragma kernel KBrightPass
+#pragma kernel KDownsample
+#pragma kernel KUpsample
+#pragma kernel KComposite
+
+Texture2D<float4>   _Source;
+Texture2D<float4>   _BloomTex;
+RWTexture2D<float4> _Destination;
+
+SamplerState sampler_linear_clamp;
+
+int2  _SrcSize;
+int2  _DstSize;
+float _BloomThreshold;
+float _BloomIntensity;
+float _HeatHaze;
+float _Grain;
+float _Vignette;
+float _SimTime;
+
+float2 UvOf(uint2 id) { return (float2(id) + 0.5) / float2(_DstSize); }
+
+float2 HalfTexelDown() { return 0.5 / float2(_DstSize); }
+float2 HalfTexelUp()   { return 0.5 / float2(_SrcSize); }
+
+float3 SampleSrc(float2 uv) { return _Source.SampleLevel(sampler_linear_clamp, uv, 0).rgb; }
+
+[numthreads(8, 8, 1)]
+void KBrightPass(uint3 id : SV_DispatchThreadID)
+{
+    if (any(int2(id.xy) >= _DstSize)) return;
+
+    float3 c = SampleSrc(UvOf(id.xy));
+
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float knee = _BloomThreshold * 0.6;
+    float soft = clamp(luma - _BloomThreshold + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee + 1e-4);
+    float w = max(soft, luma - _BloomThreshold) / max(luma, 1e-4);
+
+    _Destination[id.xy] = float4(c * saturate(w), 1.0);
+}
+
+[numthreads(8, 8, 1)]
+void KDownsample(uint3 id : SV_DispatchThreadID)
+{
+    if (any(int2(id.xy) >= _DstSize)) return;
+
+    float2 uv = UvOf(id.xy);
+    float2 h  = HalfTexelDown();
+
+    float3 sum = SampleSrc(uv) * 4.0;
+    sum += SampleSrc(uv + float2(-h.x, -h.y));
+    sum += SampleSrc(uv + float2( h.x,  h.y));
+    sum += SampleSrc(uv + float2( h.x, -h.y));
+    sum += SampleSrc(uv + float2(-h.x,  h.y));
+
+    _Destination[id.xy] = float4(sum * 0.125, 1.0);
+}
+
+[numthreads(8, 8, 1)]
+void KUpsample(uint3 id : SV_DispatchThreadID)
+{
+    if (any(int2(id.xy) >= _DstSize)) return;
+
+    float2 uv = UvOf(id.xy);
+    float2 h  = HalfTexelUp();
+
+    float3 sum  = SampleSrc(uv + float2(-h.x * 2.0, 0.0));
+    sum += SampleSrc(uv + float2(-h.x,  h.y)) * 2.0;
+    sum += SampleSrc(uv + float2( 0.0,  h.y * 2.0));
+    sum += SampleSrc(uv + float2( h.x,  h.y)) * 2.0;
+    sum += SampleSrc(uv + float2( h.x * 2.0, 0.0));
+    sum += SampleSrc(uv + float2( h.x, -h.y)) * 2.0;
+    sum += SampleSrc(uv + float2( 0.0, -h.y * 2.0));
+    sum += SampleSrc(uv + float2(-h.x, -h.y)) * 2.0;
+
+    float3 add = _BloomTex.SampleLevel(sampler_linear_clamp, uv, 0).rgb;
+    _Destination[id.xy] = float4(add + sum / 12.0, 1.0);
+}
+
+float3 AcesFilm(float3 x)
+{
+    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+}
+
+float Hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+[numthreads(8, 8, 1)]
+void KComposite(uint3 id : SV_DispatchThreadID)
+{
+    if (any(int2(id.xy) >= _DstSize)) return;
+
+    float2 uv = UvOf(id.xy);
+
+    float  heat = _Source.SampleLevel(sampler_linear_clamp, uv, 0).a;
+    float2 wobble = float2(sin(uv.y * 90.0 + _SimTime * 3.1),
+                           cos(uv.x * 70.0 + _SimTime * 2.3));
+    float2 warped = uv + wobble * heat * _HeatHaze * 0.004;
+
+    float3 scene = _Source.SampleLevel(sampler_linear_clamp, warped, 0).rgb;
+    float3 bloom = _BloomTex.SampleLevel(sampler_linear_clamp, warped, 0).rgb;
+
+    float3 col = scene + bloom * _BloomIntensity;
+
+    float g = Hash21(float2(id.xy) + frac(_SimTime) * 311.7) - 0.5;
+    col += g * _Grain * 0.05;
+
+    float2 d = uv - 0.5;
+    col *= 1.0 - _Vignette * saturate(dot(d, d) * 2.2);
+
+    _Destination[id.xy] = float4(AcesFilm(max(col, 0.0)), 1.0);
+}

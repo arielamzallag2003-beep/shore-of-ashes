@@ -1,0 +1,332 @@
+#pragma kernel KRender2D
+
+#include "../Simulation/CellCommon.hlsl"
+
+StructuredBuffer<uint> _Cells;
+StructuredBuffer<uint> _ChunkWake;
+RWTexture2D<float4>    _ColorTarget;
+
+int2   _ScreenSize;
+float2 _ViewCenter;
+float  _ViewScale;
+float  _ViewZoom;
+uint   _FlipY;
+uint   _ShowOverlay;
+uint   _CursorActive;
+float2 _CursorCell;
+float  _CursorRadius;
+float3 _CursorColor;
+float  _SimTime;
+
+#define CHUNK2_SHIFT 4
+#define SHADOW_STEPS 10
+
+bool Inside(int2 p) { return all(p >= 0) && all(p < _GridSize.xy); }
+
+uint CellAt(int2 p) { return Inside(p) ? _Cells[p.x + _GridSize.x * p.y] : 0u; }
+
+uint Behavior(uint c) { return _MaterialTable[CellMat(c)].behavior; }
+
+float Occlusion(uint c)
+{
+    uint b = Behavior(c);
+    if (b == BEHAVIOR_STATIC || b == BEHAVIOR_POWDER) return 1.0;
+    if (b == BEHAVIOR_LIQUID) return 0.55;
+    if (b == BEHAVIOR_GAS)    return 0.12;
+    return 0.0;
+}
+
+float Hash12(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float2 Gradient(float2 i)
+{
+    float a = Hash12(i) * 6.2831853;
+    return float2(cos(a), sin(a));
+}
+
+float Noise(float2 p)
+{
+    float2 i = floor(p), f = frac(p);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float a = dot(Gradient(i),                   f);
+    float b = dot(Gradient(i + float2(1.0, 0.0)), f - float2(1.0, 0.0));
+    float c = dot(Gradient(i + float2(0.0, 1.0)), f - float2(0.0, 1.0));
+    float d = dot(Gradient(i + float2(1.0, 1.0)), f - float2(1.0, 1.0));
+    return 0.5 + 0.7 * lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+static const float2x2 kOctave = float2x2(1.60, -1.20, 1.20, 1.60);
+
+float Fbm(float2 p)
+{
+    float sum = 0.0, amp = 0.5;
+    [unroll]
+    for (int o = 0; o < 4; ++o)
+    {
+        sum += amp * Noise(p);
+        p    = mul(kOctave, p) + 17.1;
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+float2 LayerPos(float2 q, float k)
+{
+    float  fit  = _ViewScale / max(_ViewZoom, 1e-3);
+    float  zoom = 1.0 + (_ViewZoom - 1.0) * k;
+    float2 c0   = float2(_GridSize.xy) * 0.5;
+    return (q - float2(_ScreenSize) * 0.5) / (fit * zoom) + c0 + (_ViewCenter - c0) * k;
+}
+
+float Ridge(float x, float base, float amp, float freq, float seed)
+{
+    return base + amp * (Fbm(float2(x * freq, seed)) - 0.5) * 2.0;
+}
+
+float3 Backdrop(float2 q, float2 cellPos)
+{
+    float W = max(float(_GridSize.x), 1.0), H = max(float(_GridSize.y), 1.0);
+    float fit = _ViewScale / max(_ViewZoom, 1e-3);
+
+    float2 sp = LayerPos(q, 0.05);
+    float  h  = saturate(sp.y / H);
+    float3 col = lerp(float3(0.090, 0.042, 0.036), float3(0.036, 0.028, 0.055), smoothstep(0.0, 0.45, h));
+    col = lerp(col, float3(0.007, 0.009, 0.024), smoothstep(0.35, 1.0, h));
+
+    float2 starPx = sp * fit;
+    float2 cell   = floor(starPx / 9.0);
+    float  r      = Hash12(cell);
+    if (r > 0.95)
+    {
+        float2 at = (cell + float2(Hash12(cell + 3.1), Hash12(cell + 7.7))) * 9.0;
+        float  d  = length(starPx - at);
+        float  tw = 0.6 + 0.4 * sin(_SimTime * (1.5 + 3.0 * Hash12(cell + 1.3)) + r * 40.0);
+        col += float3(0.85, 0.88, 1.0) * exp(-d * d * 1.4) * tw * smoothstep(0.30, 0.80, h) * (r - 0.95) * 16.0;
+    }
+
+    float md = length(sp - float2(W * 0.82, H * 0.80)) / (H * 0.055);
+    if (md < 1.0)
+    {
+        float shade = 0.78 + 0.22 * Fbm(sp * 0.22);
+        col = lerp(col, float3(0.86, 0.83, 0.76) * shade, smoothstep(1.0, 0.90, md));
+    }
+    col += float3(0.20, 0.20, 0.26) * 0.10 * exp(-max(md - 1.0, 0.0) * 1.1);
+
+    float2 fp = LayerPos(q, 0.15);
+    if (fp.y < Ridge(fp.x, H * 0.36, H * 0.10, 4.0 / W, 3.0))
+        col = lerp(float3(0.042, 0.040, 0.062), col, 0.30);
+
+    float2 vp   = LayerPos(q, 0.30);
+    float  vx   = (vp.x - W * 0.64) / (W * 0.20);
+    float  summit = H * 0.60;
+    float  ax     = abs(vx);
+    float  cone   = summit - H * 0.56 * pow(saturate(ax), 1.35)
+                  - H * 0.018 * exp(-pow(vx / 0.05, 2.0))
+                  + (Fbm(float2(vp.x * 0.09, 9.0)) - 0.5) * H * 0.05 * saturate(ax * 3.0);
+    float  glowC  = exp(-pow(vx * 6.0, 2.0));
+
+    if (vp.y < cone)
+    {
+        float lit = glowC * saturate(1.0 - (cone - vp.y) / (H * 0.10));
+        col = float3(0.024, 0.019, 0.023) + float3(0.020, 0.015, 0.020) * Fbm(vp * 0.08)
+            + float3(0.45, 0.10, 0.03) * lit;
+        float runnel = smoothstep(0.90, 1.0, Fbm(float2(vx * 16.0, vp.y * 0.04)));
+        col += float3(0.85, 0.22, 0.05) * runnel * saturate(1.0 - ax * 1.4) * 0.55;
+        float lip = smoothstep(H * 0.008, 0.0, cone - vp.y) * saturate(1.0 - ax / 0.07);
+        col += float3(1.5, 0.45, 0.10) * lip;
+    }
+    else
+    {
+        float above = (vp.y - summit) / H;
+        if (above > -0.02)
+        {
+            float a     = max(above, 0.0);
+            float lean  = a * 0.35;
+            float width = 0.05 + a * 0.45;
+            float pw    = (vx * 0.20 - lean) / width;
+            float body  = exp(-pw * pw * 2.2);
+
+            float2 sp2  = float2(vp.x * 0.030, vp.y * 0.024 - _SimTime * 0.12);
+            float2 warp = float2(Fbm(sp2 + float2(1.7, 9.2)), Fbm(sp2 + float2(8.3, 2.8)));
+            float  n    = Fbm(sp2 + 1.6 * warp + float2(0.0, -_SimTime * 0.05));
+
+            float dens  = body * smoothstep(0.35, 0.80, n)
+                        * smoothstep(0.0, 0.06, above + 0.02)
+                        * saturate(1.0 - a * 1.3);
+            float3 smoke = lerp(float3(0.065, 0.055, 0.060), float3(0.36, 0.11, 0.045), exp(-a * 12.0));
+            col = lerp(col, smoke, dens * 0.85);
+        }
+        col += float3(0.30, 0.08, 0.03) * glowC * exp(-max(vp.y - summit, 0.0) / (H * 0.12)) * 0.6;
+    }
+
+    float2 np = LayerPos(q, 0.55);
+    if (np.y < Ridge(np.x, H * 0.20, H * 0.07, 6.0 / W, 11.0))
+        col = float3(0.013, 0.012, 0.016) + float3(0.025, 0.010, 0.006) * glowC;
+
+    float2 ep = LayerPos(q, 0.70) * fit / 7.0 - float2(0.0, _SimTime * 1.2);
+    float2 ec = floor(ep);
+    float  er = Hash12(ec + 19.0);
+    if (er > 0.97)
+    {
+        float2 at = ec + float2(Hash12(ec + 5.0), Hash12(ec + 9.0));
+        at.x += 0.25 * sin(_SimTime * 1.7 + er * 30.0);
+        float  d  = length(ep - at) * 7.0;
+        float2 lp   = LayerPos(q, 0.70);
+        float  near = exp(-pow((lp.x - W * 0.64) / (W * 0.10), 2.0))
+                    * smoothstep(H * 0.45, H * 0.60, lp.y) * saturate(1.3 - lp.y / H);
+        col += float3(1.6, 0.45, 0.10) * exp(-d * d * 0.9) * near;
+    }
+
+    float mist = smoothstep(H * 0.20, 0.0, cellPos.y) * Fbm(cellPos * 0.025 + float2(_SimTime * 0.04, 0.0));
+    col = lerp(col, float3(0.10, 0.085, 0.095), mist * 0.45);
+
+    return col;
+}
+
+float3 ShadeCell(uint c, int2 p, float2 f, out float heat, out float alpha)
+{
+    MaterialProps mp = _MaterialTable[CellMat(c)];
+    uint b = mp.behavior;
+
+    float  v      = float(CellVar(c)) / 255.0;
+    if (b == BEHAVIOR_LIQUID || b == BEHAVIOR_GAS) v = 0.40 + 0.20 * v;
+    float3 albedo = lerp(mp.colorA.rgb, mp.colorB.rgb, v);
+    if ((CellFlags(c) & CELLFLAG_WET) != 0u)
+        albedo = albedo * 0.50 + float3(0.000, 0.012, 0.020);
+
+    heat  = float(CellTemp(c)) / 255.0;
+    alpha = 1.0;
+
+    float occ = 0.0;
+    [loop]
+    for (int k = 1; k <= SHADOW_STEPS && occ < 2.5; ++k)
+        occ += Occlusion(CellAt(p + int2(-k, k)));
+    float sun = exp(-0.75 * occ);
+
+    float ao = 0.0;
+    [unroll]
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        [unroll]
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            if (dx == 0 && dy == 0) continue;
+            ao += Occlusion(CellAt(p + int2(dx, dy)));
+        }
+    }
+    float ambient = lerp(0.42, 0.16, saturate(ao / 8.0));
+
+    float3 lit = albedo * (ambient * float3(0.70, 0.76, 0.95) + sun * float3(1.00, 0.84, 0.66) * 0.95);
+
+    uint above   = CellAt(p + int2(0, 1));
+    bool exposed = Occlusion(above) < 0.5;
+
+    if (b == BEHAVIOR_LIQUID)
+    {
+        if (exposed)
+        {
+            float hl = Behavior(CellAt(p + int2(-1, 0))) == BEHAVIOR_LIQUID ? 1.0 : 0.35;
+            float hr = Behavior(CellAt(p + int2( 1, 0))) == BEHAVIOR_LIQUID ? 1.0 : 0.35;
+            float surface = lerp(hl, hr, smoothstep(0.0, 1.0, f.x));
+            float px = 1.0 / max(_ViewScale, 1.0);
+            alpha = 1.0 - smoothstep(surface - px, surface + px, f.y);
+        }
+
+        float depth = 0.0;
+        [loop]
+        for (int d = 1; d <= 14; ++d)
+        {
+            if (Behavior(CellAt(p + int2(0, d))) != BEHAVIOR_LIQUID) break;
+            depth += 1.0;
+        }
+        lit *= lerp(1.0, 0.38, depth / 14.0);
+        if (exposed)
+        {
+            float glint = 0.5 + 0.5 * sin(_SimTime * 2.3 + float(p.x) * 0.55);
+            lit += albedo * (0.30 + 0.25 * glint) * smoothstep(0.0, 0.6, f.y);
+        }
+    }
+    else if (b == BEHAVIOR_POWDER || b == BEHAVIOR_STATIC)
+    {
+        if (exposed) lit += albedo * 0.28 * smoothstep(0.55, 1.0, f.y);
+        if (_ViewScale >= 3.0) lit *= 1.0 + 0.10 * (f.y - 0.5) - 0.07 * (f.x - 0.5);
+    }
+    else if (b == BEHAVIOR_GAS)
+    {
+        float same = 0.0;
+        same += CellMat(CellAt(p + int2( 1, 0))) == CellMat(c) ? 1.0 : 0.0;
+        same += CellMat(CellAt(p + int2(-1, 0))) == CellMat(c) ? 1.0 : 0.0;
+        same += CellMat(CellAt(p + int2(0,  1))) == CellMat(c) ? 1.0 : 0.0;
+        same += CellMat(CellAt(p + int2(0, -1))) == CellMat(c) ? 1.0 : 0.0;
+        float body = mp.emission > 0.0 ? 0.90 : 0.62;
+        alpha = body * lerp(0.45, 1.0, same / 4.0);
+        lit   = albedo * (0.55 + 0.45 * sun);
+    }
+
+    lit += albedo * mp.emission * (0.35 + 0.65 * heat);
+    if (mp.emission <= 0.0)
+        lit += float3(0.90, 0.25, 0.05) * saturate((heat - 0.55) * 2.2) * 1.2;
+
+    return lit;
+}
+
+[numthreads(8, 8, 1)]
+void KRender2D(uint3 id : SV_DispatchThreadID)
+{
+    if (any(int2(id.xy) >= _ScreenSize)) return;
+
+    float2 q  = float2(id.x + 0.5, (_FlipY != 0u) ? (_ScreenSize.y - id.y - 0.5) : (id.y + 0.5));
+    float2 uv = q / float2(_ScreenSize);
+    float2 cellPos = (q - float2(_ScreenSize) * 0.5) / _ViewScale + _ViewCenter;
+    int2   p = int2(floor(cellPos));
+    float2 f = cellPos - float2(p);
+
+    float3 color = Backdrop(q, cellPos);
+    float  heat  = 0.0;
+
+    if (!Inside(p))
+    {
+        color *= 0.35;
+    }
+    else
+    {
+        uint c = _Cells[p.x + _GridSize.x * p.y];
+        if (CellMat(c) != MAT_AIR)
+        {
+            float alpha;
+            float3 lit = ShadeCell(c, p, f, heat, alpha);
+            color = lerp(color, lit, alpha);
+            heat *= alpha;
+        }
+
+        if (_ShowOverlay != 0u)
+        {
+            int2 ch = p >> CHUNK2_SHIFT;
+            uint wake = _ChunkWake[ch.x + _ChunkCounts.x * ch.y];
+            if (wake != 0u) color = lerp(color, float3(0.10, 0.85, 0.55), 0.25);
+            float2 fc     = frac(cellPos / 16.0);
+            float2 distPx = min(fc, 1.0 - fc) * 16.0 * _ViewScale;
+            if (min(distPx.x, distPx.y) < 1.0) color = lerp(color, float3(0.10, 0.85, 0.55), 0.35);
+        }
+    }
+
+    float2 d = max(-cellPos, cellPos - float2(_GridSize.xy));
+    float  border = max(d.x, d.y) * _ViewScale;
+    if (border > 0.0 && border < 1.5) color = float3(0.16, 0.14, 0.15);
+
+    if (_CursorActive != 0u)
+    {
+        float dist = length(cellPos - _CursorCell);
+        float px   = 1.0 / _ViewScale;
+        if (dist < _CursorRadius) color = lerp(color, _CursorColor, 0.10);
+        float ring = 1.0 - smoothstep(px * 0.75, px * 1.75, abs(dist - _CursorRadius));
+        color = lerp(color, float3(0.92, 0.94, 0.98), ring * 0.75);
+    }
+
+    _ColorTarget[id.xy] = float4(color, heat);
+}

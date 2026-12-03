@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <Style src="Theme.uss" />
+    <Style src="Hud.uss" />
+
+    <!--
+      Two columns, both ignoring picking so the cursor paints through the gap
+      between them. Materials on the left because that is what you touch most;
+      everything else folded away on the right.
+    -->
+    <ui:VisualElement name="hud-root" class="hud-root" picking-mode="Ignore">
+
+        <!-- ============================ materials ======================== -->
+        <ui:VisualElement name="left" class="col col--left" picking-mode="Ignore">
+
+            <ui:VisualElement name="panel-materials" class="panel">
+                <ui:Label text="THE SHORE OF ASHES" class="brand" />
+
+                <!-- Groups are built at runtime from MaterialTable.Palette, so
+                     the UI cannot drift out of step with the simulation. -->
+                <ui:VisualElement name="material-groups" class="groups" />
+
+                <ui:VisualElement class="rule" />
+
+                <!-- Live read-out for whatever is selected. -->
+                <ui:VisualElement name="info" class="info">
+                    <ui:VisualElement class="info__head">
+                        <ui:VisualElement name="info-swatch" class="info__swatch" />
+                        <ui:VisualElement class="info__titles">
+                            <ui:Label name="info-name" text="-" class="info__name" />
+                            <ui:Label name="info-formula" text="-" class="info__formula" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:Label name="info-density" text="-" class="info__row" />
+                    <ui:Label name="info-phase" text="-" class="info__row info__row--wrap" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="panel-brush" class="panel">
+                <ui:Label text="BRUSH" class="section" />
+                <ui:SliderInt name="brush-radius" label="Size" low-value="1" high-value="48" class="row" />
+                <ui:Slider name="brush-density" label="Density" low-value="0" high-value="1" class="row" />
+                <ui:VisualElement class="button-row">
+                    <ui:Button name="pause-button" text="Pause" class="btn" />
+                    <ui:Button name="step-button" text="Step" class="btn" />
+                </ui:VisualElement>
+                <ui:VisualElement class="button-row">
+                    <ui:Button name="reseed-button" text="Reseed" class="btn" />
+                    <ui:Button name="clear-button" text="Clear" class="btn" />
+                </ui:VisualElement>
+                <ui:Button name="switch-button" text="Switch view" class="btn btn--full btn--switch" />
+            </ui:VisualElement>
+
+        </ui:VisualElement>
+
+        <!-- ============================= settings ======================== -->
+        <ui:VisualElement name="right" class="col col--right" picking-mode="Ignore">
+
+            <ui:VisualElement name="panel-stats" class="panel">
+                <ui:Label text="SCHEDULER" class="section" />
+                <ui:Label name="stat-fps" text="-" class="stat" />
+                <ui:Label name="stat-chunks" text="-" class="stat stat--accent" />
+                <ui:VisualElement class="meter"><ui:VisualElement name="meter-fill" class="meter__fill" /></ui:VisualElement>
+                <ui:Label name="stat-cells" text="-" class="stat stat--dim" />
+                <ui:Label name="stat-materials" text="-" class="stat stat--dim stat--wrap" />
+            </ui:VisualElement>
+
+            <ui:VisualElement name="panel-settings" class="panel">
+                <!-- Time and temperature sit outside the foldout: they are the
+                     two dials you reach for constantly, and both need their
+                     current value visible rather than implied by a handle. -->
+                <ui:Label text="WORLD" class="section" />
+                <ui:Label name="time-value" text="-" class="dial" />
+                <ui:Slider name="time-scale" low-value="0.05" high-value="3" class="row row--bare" />
+                <ui:Label name="ambient-value" text="-" class="dial" />
+                <ui:Slider name="ambient" low-value="-50" high-value="220" class="row row--bare" />
+
+                <ui:Foldout name="fold-sim" text="SIMULATION" value="false" class="fold">
+                    <ui:DropdownField name="preset" label="Grid" class="row" />
+                    <ui:SliderInt name="substeps" label="Sub-steps" low-value="1" high-value="8" class="row" />
+                    <ui:SliderInt name="pressure-iters" label="Pressure" low-value="0" high-value="24" class="row" />
+                    <ui:DropdownField name="gravity" label="Gravity" class="row" />
+                    <ui:Slider name="wind-x" label="Wind X" low-value="-1" high-value="1" class="row" />
+                    <ui:Slider name="wind-z" label="Wind Z" low-value="-1" high-value="1" class="row" />
+                    <ui:Button name="emitters-button" text="Clear emitters" class="btn btn--full" />
+                </ui:Foldout>
+
+                <ui:Foldout name="fold-render" text="RENDERING" value="false" class="fold">
+                    <ui:DropdownField name="frame-cap" label="Frame cap" class="row" />
+                    <ui:Toggle name="adaptive-toggle" label="Auto res" class="row" />
+                    <ui:Slider name="render-scale" label="Resolution" low-value="0.35" high-value="1" class="row" />
+                    <ui:Slider name="bloom-intensity" label="Bloom" low-value="0" high-value="4" class="row" />
+                    <ui:Slider name="bloom-threshold" label="Threshold" low-value="0.1" high-value="4" class="row" />
+                    <ui:Slider name="heat-haze" label="Haze" low-value="0" high-value="1" class="row" />
+                    <ui:Slider name="grain" label="Grain" low-value="0" high-value="1" class="row" />
+                    <ui:Slider name="vignette" label="Vignette" low-value="0" high-value="1" class="row" />
+                    <ui:Toggle name="shadows-toggle" label="Shadows" class="row" />
+                    <ui:Toggle name="flip-toggle" label="Flip view (V)" class="row" />
+                    <ui:Toggle name="overlay-toggle" label="Chunks (O)" class="row" />
+                </ui:Foldout>
+            </ui:VisualElement>
+
+        </ui:VisualElement>
+
+        <ui:Label name="hint" class="hint" picking-mode="Ignore"
+                  text="LMB paint   RMB erase   MMB / Alt+LMB orbit   wheel zoom   Shift+wheel size   1-0 quick material   E emitter   B boulder   Space pause   . step   R reseed   C clear   O chunks   F recentre   V flip   [ ] time   ; ' ambient" />
+
+    </ui:VisualElement>
+</ui:UXML>

@@ -1,0 +1,210 @@
+=== The Shore of Ashes - headless verification (3D) ===
+Graphics device : NVIDIA GeForce RTX 4060 Laptop GPU (Direct3D12)
+Compute support : True
+
+--- kernel compilation ---
+  [PASS] SandSim.compute :: KClear
+  [PASS] SandSim.compute :: KPaint
+  [PASS] SandSim.compute :: KSimulate
+  [PASS] SandSim.compute :: KOccupancy
+  [PASS] SandSim.compute :: KPressureJacobi
+  [PASS] SandSim.compute :: KPressureSync
+  [PASS] SandSim.compute :: KClearPressure
+  [PASS] SandSim.compute :: KClearChunkActivity
+  [PASS] SandSim.compute :: KMarkChunks
+  [PASS] SandSim.compute :: KCompactChunks
+  [PASS] SandSim.compute :: KCensus
+  [PASS] SandSim.compute :: KResetStats
+  [PASS] SandSim.compute :: KPickRay
+  [PASS] SandSim.compute :: KResetSolidForces
+  [PASS] SandSim.compute :: KWakeSolids
+  [PASS] VoxelRender.compute :: KRaymarch
+  [PASS] Bloom.compute :: KBrightPass
+  [PASS] Bloom.compute :: KDownsample
+  [PASS] Bloom.compute :: KUpsample
+  [PASS] Bloom.compute :: KComposite
+
+--- simulation ---
+  [PASS] allocated 96^3 = 884 736 cells, 1728 chunks, 10 MB
+painted: sand 9 216, water 5 600
+  [PASS] 3D brush wrote cells
+after 300 steps: sand 9 216, water 5 501 (226 grains wet)
+  [PASS] sand conserved exactly
+mean height of matter: 6,3 of 96
+  [PASS] matter fell towards the floor
+    sand only,    500 steps: 222 of 1728 chunks awake
+    sand only,   2000 steps: 0 of 1728 chunks awake
+  [PASS] a settled dune costs zero dispatched groups
+    water after   500 steps: 11480 cells, footprint 96x80, depth 11, flatness 8,0
+    water after  2000 steps: 11480 cells, footprint 96x96, depth 3, flatness 32,0
+    water after  6000 steps: 11480 cells, footprint 96x96, depth 2, flatness 48,0
+  [PASS] ray march ran
+rendered frame: 48,6% of pixels above the background
+  [PASS] rendered frame shows the volume
+
+--- held brush (pillar regression) ---
+stamp moved towards the camera over 90 frames: raw pick 55,1 cells, latched stroke 0,0 cells
+  [PASS] bug reproduced with the raw pick (55 cells)
+  [PASS] a held stroke stays at its depth
+
+--- bookkeeping ---
+  [PASS] census of an empty world is zero (floor excluded)
+pressure after the solve: peak 11,62, 0 cells differ between buffers, 0 non-finite
+  [PASS] pressure field is finite everywhere
+  [PASS] both pressure buffers agree after a solve
+  [PASS] water builds hydrostatic pressure
+slots: A 0, B 1 (freed), C 2; new body D -> 3
+  [PASS] bodies keep their slot when another is removed
+  [PASS] a freed slot is not handed straight to a new body
+
+--- chunk occupancy ---
+    cell (16, 20, 20) -> chunk (2, 2, 2) occupancy 1
+    cell (20, 16, 20) -> chunk (2, 2, 2) occupancy 1
+    cell (20, 20, 16) -> chunk (2, 2, 2) occupancy 1
+  [PASS] every chunk holding matter is flagged occupied
+floor after 400 steps under acid: 18 432 of 18 432 cells still stone
+  [PASS] the floor is inert
+
+--- physics ---
+  [PASS] water on its own conserved exactly (5 584 cells)
+sand over 24 steps: falls 9,7 cells in air, sinks 1,0 in water (x9,7 slower)
+  [PASS] sand settles several times slower through water than through air
+water poured on dry sand: 1 472 cells -> 221 still liquid, 3 102 grains wet
+  [PASS] water soaks into dry sand and darkens it
+steam over 80 steps: mean height 18,7 -> 45,3, 912 -> 689 cells, 0 cells of water formed
+  [PASS] steam rises
+  [PASS] steam in open air fades rather than raining back down
+CO2 over 300 steps: mean height 2,1, footprint 112 -> 721 columns
+  [PASS] CO2 sinks and spreads along the ground
+ash on water (surface y 24): mean height 22,0 after 60 steps, 2,0 after 2060
+  [PASS] dry ash floats, then sinks once waterlogged
+ice under water: mean height 5,0 -> 13,0 (112 cells)
+  [PASS] ice floats up through water
+
+--- rigid bodies ---
+sand surface at y = 32; body centred there, radius 8
+cells inside the body: 646 -> 129
+  [PASS] the body displaced 517 cells out of its volume
+reaction force: (-64,9, -1507,1, -135,9), 2850 cell-pushes accumulated
+  [PASS] granular reaction force reported back
+
+--- chemistry ---
+    Lava          4 184 painted ->  4 184 after 60 steps  (100% still itself)
+  [PASS] Lava keeps its state
+    Ice           4 184 painted ->  3 878 after 60 steps  (93% still itself)
+  [PASS] Ice keeps its state
+    Water         4 184 painted ->  4 184 after 60 steps  (100% still itself)
+  [PASS] Water keeps its state
+    Steam         4 184 painted ->  3 800 after 30 steps  (91% still itself)
+  [PASS] Steam keeps its state
+    Molten iron   4 184 painted ->  4 184 after 60 steps  (100% still itself)
+  [PASS] Molten iron keeps its state
+    Snow          4 184 painted ->  3 817 after 60 steps  (91% still itself)
+  [PASS] Snow keeps its state
+    water in a  -30 C room -> Ice: 4 224 cells
+  [PASS] ambient -30 C turns water into Ice
+    water in a  160 C room -> Steam: 1 cells
+  [PASS] ambient 160 C turns water into Steam
+    water in a   20 C room -> Water: 4 224 cells
+  [PASS] ambient 20 C turns water into Water
+    lava + water   -> Stone: 1 275 cells
+  [PASS] lava + water produces Stone
+    salt + ice     -> Brine: 3 337 cells
+  [PASS] salt + ice produces Brine
+    acid + steel   -> Hydrogen: 348 cells
+  [PASS] acid + steel produces Hydrogen
+    fire + water   -> Steam: 16 cells
+  [PASS] fire + water produces Steam
+    salt + water   -> Brine: 3 368 cells
+  [PASS] salt + water produces Brine
+    lava + sand    -> Stone: 1 125 cells
+  [PASS] lava + sand produces Stone
+    iron + sand    -> Glass: 702 cells
+  [PASS] iron + sand produces Glass
+ice left in a 20 C room for 900 steps: ice 0, water 2 176
+  [PASS] ice melts at ambient temperature
+
+--- first-frame preview ---
+seeded: ash 15 424, water 103 126, sand 50 583, lava 14, steam 3
+  [PASS] first frame written to verification_seed.png
+
+--- 2D world ---
+  [PASS] Sand2D.compute :: KClear2D
+  [PASS] Sand2D.compute :: KPaint2D
+  [PASS] Sand2D.compute :: KSimulate2D
+  [PASS] Sand2D.compute :: KFlow2D
+  [PASS] Sand2D.compute :: KPressure2D
+  [PASS] Sand2D.compute :: KPressureSync2D
+  [PASS] Sand2D.compute :: KClearPressure2D
+  [PASS] Sand2D.compute :: KClearActivity2D
+  [PASS] Sand2D.compute :: KMark2D
+  [PASS] Sand2D.compute :: KCompact2D
+  [PASS] Sand2D.compute :: KCensus2D
+  [PASS] Sand2D.compute :: KResetStats2D
+  [PASS] Render2D.compute :: KRender2D
+  [PASS] 2D grid 256x144 = 36 864 cells, 144 chunks
+  [PASS] 2D sand conserved exactly (451 cells)
+  [PASS] 2D sand fell (100 -> 9)
+  [PASS] 2D water conserved exactly (618 cells)
+    2D water surface after 600 frames: tops between y=3 and y=4
+    surface profile (every 8th column): 3 3 3 4 4 4 4 3 4 3 3 4 4 4 3 4 3 3 3 3 3 3 4 4 4 3 3 3 3 3 3 3 
+  [PASS] 2D water levels out flat
+    2D sand pile after 2500 steps: 0 of 144 chunks awake
+  [PASS] 2D settled pile goes to sleep
+    2D sand over 24 steps: 21,5 cells in air, 0,9 in water (x23,7)
+  [PASS] 2D sand settles slower through water
+    2D water on dry sand: 202 -> 54 liquid, 354 grains wet
+  [PASS] 2D water soaks into sand
+    2D steam over 60 steps: height 28,4 -> 53,5, 92 cells, 0 water
+  [PASS] 2D steam rises and fades without raining
+    2D CO2: mean height 2,0, 112 -> 94 cells, thickness 9,3 -> 1,0 cells
+  [PASS] 2D CO2 sinks, lingers and spreads into a layer
+    2D ice under water: height 4,5 -> 9,5
+  [PASS] 2D ice floats
+    2D ash on water (surface 97): 97,7 after 60 steps, 75,0 after 2060
+  [PASS] 2D ash floats, then sinks once waterlogged
+  [PASS] 2D lava + water produces Stone (75)
+  [PASS] 2D salt + water produces Brine (215)
+  [PASS] 2D acid + steel produces Hydrogen (19)
+  [PASS] 2D stroke from x=20 to x=236 is continuous
+  [PASS] 2D screen centre maps to the view centre
+  [PASS] 2D zoom keeps the cell under the cursor fixed
+    2D frame: 78,6% of pixels above black
+  [PASS] 2D frame rendered (verification_seed_2d.png)
+
+--- every material keeps its state in its own room (2D and 3D) ---
+  [PASS] all 23 stable materials keep their state in both worlds
+
+--- every reaction in the table happens (2D world, shared chemistry) ---
+    52 reactions tested
+  [PASS] all 52 reactions produce what the table says
+
+--- Clear resets every buffer (2D and 3D) ---
+  [PASS] Clear leaves cells, pressure, wake, occupancy and census all reset, in both worlds
+
+--- HUD binds regardless of start-up order ---
+  [PASS] HUD waits for an uninitialised simulation instead of throwing
+  [PASS] HUD bound: info card, dials, dropdowns, 29 material chips, 2D layout
+
+--- a settled pool is still (2D and 3D) ---
+    2D: 4 908 water cells, 0 in the air, 0 cells changed material over 10 frames (0,00% of the pool)
+    2D: surface at y 20..21, 100,0% of 256 columns within one cell of y 20
+    3D: 96 176 water cells, 0 in the air, 0 cells changed material over 10 frames (0,00% of the pool)
+    3D: surface at y 10..12, 100,0% of 9 216 columns within one cell of y 11
+  [PASS] settled pools are still: no splashing, almost nothing changing, level
+    2D pour: surface at y 53..55, 100,0% of 256 columns within one cell of y 54
+    3D pour: surface at y 4..7, 100,0% of 9 216 columns within one cell of y 5
+  [PASS] water poured in one spot spreads out level
+
+--- benchmark (ms per simulation step) ---
+  Small  96^3 (884k cells, 1728 chunks, 10 MB)
+      ash in free fall : 0,145 ms/step  (1397 of 1728 chunks)
+      settled / asleep : 0,056 ms/step  (0 of 1728 chunks)
+  Medium 160^3 (4096k cells, 8000 chunks, 46 MB)
+      ash in free fall : 0,296 ms/step  (4464 of 8000 chunks)
+      settled / asleep : 0,052 ms/step  (0 of 8000 chunks)
+  Large  224^3 (11239k cells, 21952 chunks, 128 MB)
+      ash in free fall : 0,520 ms/step  (9104 of 21952 chunks)
+      settled / asleep : 0,046 ms/step  (0 of 21952 chunks)
+
+RESULT: all checks passed

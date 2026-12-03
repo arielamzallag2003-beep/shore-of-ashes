@@ -1,0 +1,54 @@
+=== The Shore of Ashes - headless verification ===
+Graphics device : NVIDIA GeForce RTX 4060 Laptop GPU (Direct3D12)
+Compute support : True
+
+--- kernel compilation ---
+  [PASS] SandSim.compute :: KClear
+  [PASS] SandSim.compute :: KPaint
+  [PASS] SandSim.compute :: KSimulate
+  [PASS] SandSim.compute :: KClearChunkActivity
+  [PASS] SandSim.compute :: KMarkChunks
+  [PASS] SandSim.compute :: KCompactChunks
+  [PASS] SandSim.compute :: KCensus
+  [PASS] SandSim.compute :: KResetStats
+  [PASS] CellRender.compute :: KRenderChunks
+  [PASS] CellRender.compute :: KRenderFull
+  [PASS] CellRender.compute :: KDebugChunkOverlay
+  [PASS] Bloom.compute :: KBrightPass
+  [PASS] Bloom.compute :: KDownsample
+  [PASS] Bloom.compute :: KUpsample
+  [PASS] Bloom.compute :: KComposite
+
+--- simulation ---
+  [PASS] allocated 512x288 = 147 456 cells, 144 chunks
+painted: ash 3 634, water 2 823
+  [PASS] brush wrote cells
+after 240 steps: ash 3 634, water 2 823
+  [PASS] ash conserved exactly
+  [PASS] water conserved exactly
+awake chunks (ash + water): 70 falling -> 22 settled, of 144
+  [PASS] chunk scheduler culls settled chunks
+    ash only,   1000 steps: 22 of 144 chunks awake
+    ash only,   3000 steps: 18 of 144 chunks awake
+    ash only,  10000 steps: 0 of 144 chunks awake
+  [PASS] a settled ash pile costs zero dispatched groups
+    water after 2000 steps: 2828 cells, 510 wide x 13 tall, aspect 39,2
+    water after 6000 steps: 2828 cells, 510 wide x 6 tall, aspect 85,0
+    water after 15000 steps: 2828 cells, 510 wide x 6 tall, aspect 85,0
+  [PASS] matter fell to the floor
+  [PASS] render path ran
+  [PASS] rendered a frame to verification_frame.png
+  [PASS] rendered frame is not blank
+
+--- benchmark (ms per simulation step) ---
+  Small  512x288 (147k cells, 144 chunks)
+      ash in free fall : 0,080 ms/step  (90 of 144 chunks dispatched)
+      settled / asleep : 0,049 ms/step  (0 of 144 chunks dispatched)
+  Medium 1024x576 (589k cells, 576 chunks)
+      ash in free fall : 0,088 ms/step  (175 of 576 chunks dispatched)
+      settled / asleep : 0,046 ms/step  (0 of 576 chunks dispatched)
+  Large  2048x1152 (2359k cells, 2304 chunks)
+      ash in free fall : 0,107 ms/step  (349 of 2304 chunks dispatched)
+      settled / asleep : 0,048 ms/step  (0 of 2304 chunks dispatched)
+
+RESULT: all checks passed

@@ -1,0 +1,16 @@
+:root,
+.hud-root {
+    --ash-900: rgba(10, 10, 12, 0.94);
+    --ash-700: rgb(30, 30, 36);
+    --ash-600: rgb(44, 44, 52);
+    --ash-500: rgb(64, 64, 74);
+
+    --text-hi: rgb(228, 226, 222);
+    --text-mid: rgb(150, 148, 144);
+    --text-low: rgb(104, 102, 100);
+
+    --ember: rgb(255, 122, 40);
+    --ember-dim: rgba(255, 122, 40, 0.22);
+    --active: rgb(40, 216, 150);
+    --water: rgb(92, 178, 199);
+}
